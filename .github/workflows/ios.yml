@@ -1,0 +1,87 @@
+name: Build iOS app
+
+# Runs on demand from the Actions tab, or when app code changes on main.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+
+      # Prefers Xcode 16.4 when the runner has it, otherwise keeps the runner's default.
+      - name: Select Xcode
+        run: |
+          if [ -d /Applications/Xcode_16.4.app ]; then
+            sudo xcode-select -s /Applications/Xcode_16.4.app
+          fi
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      # Built unsigned. Sideloadly (or AltStore) signs it with your Apple ID on install.
+      - name: Build
+        run: |
+          xcodebuild build \
+            -project Halfstop.xcodeproj \
+            -scheme Halfstop \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" 2>&1 | tee build.log
+          # Xcode creates the .app folder before compiling, so check for the executable.
+          test -x build/Build/Products/Release-iphoneos/Halfstop.app/Halfstop
+
+      - name: Show compile errors
+        if: failure()
+        run: grep -E "error:" build.log || true
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/Halfstop.app Payload/
+          zip -qry Halfstop.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Halfstop-ipa
+          path: ios/Halfstop.ipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: ios/build.log
+          if-no-files-found: ignore
+
+      # Keeps a rolling "latest" release so the newest IPA is one click away.
+      - name: Publish latest release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest Halfstop.ipa --prerelease --target "$GITHUB_SHA" \
+            --title "Latest build" --notes "Built from ${GITHUB_SHA::7}."

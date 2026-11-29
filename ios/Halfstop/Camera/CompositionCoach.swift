@@ -1,0 +1,356 @@
+import CoreGraphics
+import CoreVideo
+import Vision
+
+/// Finds a well-composed frame in the scene and guides the photographer to it.
+///
+/// The coach tracks the subject and keeps the suggested frame pinned to it, so the frame
+/// slides across the viewfinder as the camera moves. Guidance is pan first, then zoom,
+/// then a fine pan. All rectangles and points are normalized with the origin at the top
+/// left of the upright frame. Call this object from one serial queue.
+final class CompositionCoach {
+    enum Command {
+        /// Look at the whole view and suggest the best frame. `baseline` is the scale of the
+        /// photographer's own framing within this view (below 1 after widening to survey).
+        case scout(baseline: CGFloat)
+        /// Build the best frame around the subject under this point.
+        case tap(CGPoint)
+        /// The camera is about to zoom. Tracking pauses so the jump does not lose the subject.
+        case zooming
+        /// The camera zoomed by this factor around the center of the view.
+        case zoomed(CGFloat)
+        /// Use this frame, drawn by the photographer.
+        case custom(CGRect)
+        /// The photo now covers this part of the view (it changes with the aspect ratio).
+        case home(CGRect)
+        /// Drop any suggestion and show this message.
+        case notice(String)
+    }
+
+    struct Reading: Equatable {
+        /// The suggested photo in current view coordinates. Nil when there is no suggestion.
+        var frame: CGRect?
+        var subject: CGRect?
+        /// The subject's focus point (eyes for people) in view coordinates.
+        var focus: CGPoint?
+        /// Where the focus point will sit once the frame fills the view.
+        var target: CGPoint?
+        var instruction: String
+        var light: String
+        var aligned: Bool
+        /// Set on the one reading where the coach wants the camera to zoom by this factor.
+        var zoomRequest: CGFloat?
+
+        static let idle = Reading(frame: nil, subject: nil, focus: nil, target: nil,
+                                  instruction: CompositionCoach.startMessage,
+                                  light: "Reading light", aligned: false, zoomRequest: nil)
+    }
+
+    static let startMessage = "Tap the sparkle to find a frame, or tap a subject"
+
+    /// The suggested frame stored relative to the subject, so it can follow the subject.
+    private struct Plan {
+        var subject: CGRect
+        var focus: CGPoint          // relative to the subject box
+        var frameOffset: CGPoint    // frame origin minus subject center, in subject sizes
+        var frameScale: CGFloat     // frame width in subject sizes
+        var shape: CGFloat          // frame height over width
+        var placement: CGPoint      // focus position inside the frame
+
+        static func size(_ box: CGRect) -> CGFloat { sqrt(box.width * box.height) }
+
+        var frame: CGRect {
+            let unit = Plan.size(subject)
+            return CGRect(x: subject.midX + frameOffset.x * unit, y: subject.midY + frameOffset.y * unit,
+                          width: frameScale * unit, height: frameScale * unit * shape)
+        }
+
+        var focusPoint: CGPoint {
+            CGPoint(x: subject.minX + focus.x * subject.width, y: subject.minY + focus.y * subject.height)
+        }
+    }
+
+    // A tracker belongs to the handler that ran it. A fresh handler per subject releases
+    // old trackers, which avoids Vision's limit on simultaneous trackers.
+    private var sequence = VNSequenceRequestHandler()
+    private var tracker: VNTrackObjectRequest?
+    private var plan: Plan?
+    private var home = CGRect(x: 0, y: 0, width: 1, height: 1)
+    private var message = CompositionCoach.startMessage
+    private var alignedFrames = 0
+    private var isAligned = false
+    private var centeredFrames = 0
+    /// Frames left to wait for a zoom to finish. Tracking pauses meanwhile.
+    private var zoomPause = 0
+    private var requestedZoom = false
+    private var zoomLimited = false
+
+    func analyze(_ pixelBuffer: CVPixelBuffer, command: Command?) -> Reading {
+        let light = lightDescription(pixelBuffer)
+        if let command = command {
+            switch command {
+            case .notice(let text):
+                reset(message: text)
+            case .scout(let baseline):
+                scout(pixelBuffer, tap: nil, baseline: baseline)
+            case .tap(let point):
+                scout(pixelBuffer, tap: point, baseline: 1)
+            case .zooming:
+                if plan != nil { zoomPause = 45 }
+            case .custom(let frame):
+                custom(frame, in: pixelBuffer)
+            case .home(let rect):
+                home = rect
+                reset(message: CompositionCoach.startMessage)
+            case .zoomed(let factor):
+                zoomed(by: factor)
+            }
+            return reading(light: light, zoomRequest: nil)
+        }
+
+        guard let tracker = tracker, var current = plan else { return reading(light: light, zoomRequest: nil) }
+        if zoomPause > 0 {
+            // The view is mid-zoom. If the zoom never reports back, tracking resumes on timeout.
+            zoomPause -= 1
+            return reading(light: light, zoomRequest: nil)
+        }
+        do {
+            try sequence.perform([tracker], on: pixelBuffer, orientation: .up)
+            guard let observation = tracker.results?.first as? VNDetectedObjectObservation,
+                  observation.confidence >= 0.3,
+                  let box = validBox(SceneMap.flipped(observation.boundingBox)) else {
+                reset(message: "Lost the subject. Tap the sparkle to look again")
+                return reading(light: light, zoomRequest: nil)
+            }
+            tracker.inputObservation = observation
+            let previous = current.subject
+            let weight: CGFloat = 0.3
+            current.subject = CGRect(
+                x: previous.minX + (box.minX - previous.minX) * weight,
+                y: previous.minY + (box.minY - previous.minY) * weight,
+                width: previous.width + (box.width - previous.width) * weight,
+                height: previous.height + (box.height - previous.height) * weight
+            )
+            plan = current
+        } catch {
+            reset(message: "Lost the subject. Tap the sparkle to look again")
+            return reading(light: light, zoomRequest: nil)
+        }
+        return reading(light: light, zoomRequest: updateGuidance())
+    }
+
+    // MARK: Finding a frame
+
+    private func scout(_ pixelBuffer: CVPixelBuffer, tap: CGPoint?, baseline: CGFloat) {
+        guard let scene = SceneMap(pixelBuffer: pixelBuffer) else {
+            reset(message: "Could not read this scene. Try again")
+            return
+        }
+        var subject = tap.map { Subject.at($0, in: scene) } ?? Subject.primary(in: scene)
+        guard let box = validBox(subject.box) else {
+            reset(message: "Nothing stands out here. Tap a subject")
+            return
+        }
+        subject.box = box
+        let result = FrameFinder.best(for: subject, in: scene, home: home, baseline: baseline)
+        follow(subject, in: result.frame,
+               message: result.improvesOnCurrent ? "Found a frame. Follow the line" : "This frame already works")
+    }
+
+    private func custom(_ frame: CGRect, in pixelBuffer: CVPixelBuffer) {
+        // Track the strongest thing inside the drawn frame, or its middle when nothing stands out.
+        var subject = Subject(box: frame.insetBy(dx: frame.width * 0.3, dy: frame.height * 0.3),
+                              focus: CGPoint(x: 0.5, y: 0.5), isPerson: false)
+        if let scene = SceneMap(pixelBuffer: pixelBuffer) {
+            if let face = scene.faces.first(where: { frame.contains(CGPoint(x: $0.midX, y: $0.midY)) }) {
+                subject = Subject.at(CGPoint(x: face.midX, y: face.midY), in: scene)
+            } else if let object = scene.objects
+                .filter({ frame.contains($0) && $0.width * $0.height < frame.width * frame.height * 0.7 })
+                .max(by: { scene.attention(in: $0) < scene.attention(in: $1) }) {
+                subject.box = object
+            }
+        }
+        guard let box = validBox(subject.box.intersection(frame)) else {
+            reset(message: "Draw a larger frame")
+            return
+        }
+        subject.box = box
+        follow(subject, in: frame, message: "Frame set. Follow the line")
+    }
+
+    private func follow(_ subject: Subject, in frame: CGRect, message: String) {
+        let box = subject.box
+        let unit = Plan.size(box)
+        guard unit > 0, frame.width > 0 else { return }
+        let focus = subject.focusPoint
+        plan = Plan(
+            subject: box,
+            focus: subject.focus,
+            frameOffset: CGPoint(x: (frame.minX - box.midX) / unit, y: (frame.minY - box.midY) / unit),
+            frameScale: frame.width / unit,
+            shape: frame.height / frame.width,
+            placement: CGPoint(x: (focus.x - frame.minX) / frame.width, y: (focus.y - frame.minY) / frame.height)
+        )
+        startTracker(on: box)
+        alignedFrames = 0
+        isAligned = false
+        centeredFrames = 0
+        zoomPause = 0
+        requestedZoom = false
+        zoomLimited = false
+        self.message = message
+    }
+
+    private func zoomed(by factor: CGFloat) {
+        guard var current = plan else { return }
+        zoomPause = 0
+        let wasRequested = requestedZoom
+        requestedZoom = false
+        if abs(factor - 1) < 0.02 {
+            // A zoom the coach asked for that did not happen means the camera is at its limit.
+            if wasRequested { zoomLimited = true }
+            return
+        }
+        // Zooming scales the view around its center.
+        let old = current.subject
+        let scaled = CGRect(x: (old.minX - 0.5) * factor + 0.5, y: (old.minY - 0.5) * factor + 0.5,
+                            width: old.width * factor, height: old.height * factor)
+        guard let box = validBox(scaled), box.width * box.height > scaled.width * scaled.height * 0.6 else {
+            reset(message: "The subject left the view. Tap the sparkle to look again")
+            return
+        }
+        current.subject = box
+        plan = current
+        startTracker(on: box)
+        centeredFrames = 0
+    }
+
+    private func startTracker(on box: CGRect) {
+        sequence = VNSequenceRequestHandler()
+        let request = VNTrackObjectRequest(detectedObjectObservation: VNDetectedObjectObservation(boundingBox: SceneMap.flipped(box)))
+        request.trackingLevel = .accurate
+        tracker = request
+    }
+
+    // MARK: Guidance
+
+    /// Updates the message and returns a zoom factor when it is time to zoom.
+    private func updateGuidance() -> CGFloat? {
+        guard let frame = plan?.frame else { return nil }
+        let size = frame.width / home.width
+        let dx = frame.midX - home.midX
+        let dy = frame.midY - home.midY
+        let offset = max(abs(dx), abs(dy))
+
+        // Separate enter and exit thresholds keep the aligned state from flickering.
+        if isAligned {
+            if offset > 0.07 || abs(size - 1) > 0.16 { isAligned = false }
+        } else {
+            alignedFrames = (offset < 0.04 && abs(size - 1) < 0.1) ? alignedFrames + 1 : 0
+            if alignedFrames >= 5 { isAligned = true }
+        }
+        if isAligned {
+            message = "Locked in. Take it"
+            return nil
+        }
+
+        let sizeRight = abs(size - 1) < 0.1
+        if offset > 0.06 || sizeRight {
+            centeredFrames = 0
+            if abs(dx) >= abs(dy) {
+                message = dx > 0 ? "Move your phone right" : "Move your phone left"
+            } else {
+                message = dy > 0 ? "Move your phone down" : "Move your phone up"
+            }
+            return nil
+        }
+
+        // Centered, but the frame is bigger or smaller than the view.
+        if zoomLimited {
+            message = size < 1 ? "Step closer" : "Step back"
+            return nil
+        }
+        centeredFrames += 1
+        message = size < 1 ? "Hold still to zoom in" : "Hold still to zoom out"
+        guard centeredFrames >= 8 else { return nil }
+        centeredFrames = 0
+        zoomPause = 45
+        requestedZoom = true
+        message = size < 1 ? "Zooming in" : "Zooming out"
+        return 1 / size
+    }
+
+    private func reset(message: String) {
+        sequence = VNSequenceRequestHandler()
+        tracker = nil
+        plan = nil
+        alignedFrames = 0
+        isAligned = false
+        centeredFrames = 0
+        zoomPause = 0
+        requestedZoom = false
+        zoomLimited = false
+        self.message = message
+    }
+
+    private func reading(light: String, zoomRequest: CGFloat?) -> Reading {
+        guard let plan = plan else {
+            return Reading(frame: nil, subject: nil, focus: nil, target: nil, instruction: message,
+                           light: light, aligned: false, zoomRequest: nil)
+        }
+        let target = CGPoint(x: home.minX + plan.placement.x * home.width, y: home.minY + plan.placement.y * home.height)
+        return Reading(frame: plan.frame, subject: plan.subject, focus: plan.focusPoint, target: target,
+                       instruction: message, light: light, aligned: isAligned, zoomRequest: zoomRequest)
+    }
+
+    private func validBox(_ box: CGRect) -> CGRect? {
+        guard box.origin.x.isFinite, box.origin.y.isFinite,
+              box.width.isFinite, box.height.isFinite else { return nil }
+        let clipped = box.standardized.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !clipped.isNull, clipped.width >= 0.02, clipped.height >= 0.02 else { return nil }
+        return clipped
+    }
+
+    // MARK: Light
+
+    private func lightDescription(_ buffer: CVPixelBuffer) -> String {
+        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return "Light unavailable" }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        let planar = CVPixelBufferIsPlanar(buffer)
+        let format = CVPixelBufferGetPixelFormatType(buffer)
+        let isYUV = format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
+                    format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        guard isYUV || format == kCVPixelFormatType_32BGRA else { return "Light unavailable" }
+        let width = planar ? CVPixelBufferGetWidthOfPlane(buffer, 0) : CVPixelBufferGetWidth(buffer)
+        let height = planar ? CVPixelBufferGetHeightOfPlane(buffer, 0) : CVPixelBufferGetHeight(buffer)
+        let stride = planar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer)
+        guard width > 0, height > 0,
+              let base = planar ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0) : CVPixelBufferGetBaseAddress(buffer) else {
+            return "Light unavailable"
+        }
+        let bytes = base.assumingMemoryBound(to: UInt8.self)
+        var total = 0.0
+        var count = 0
+        for y in sampleStride(limit: height) {
+            for x in sampleStride(limit: width) {
+                if isYUV {
+                    let raw = Double(bytes[y * stride + x])
+                    total += format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                        ? min(255, max(0, (raw - 16) * 255 / 219)) : raw
+                } else {
+                    let offset = y * stride + x * 4
+                    total += 0.0722 * Double(bytes[offset]) + 0.7152 * Double(bytes[offset + 1]) + 0.2126 * Double(bytes[offset + 2])
+                }
+                count += 1
+            }
+        }
+        let mean = total / Double(max(count, 1))
+        if mean < 60 { return "Low light, hold steady" }
+        if mean > 205 { return "Bright light, watch the highlights" }
+        return "Even light"
+    }
+
+    private func sampleStride(limit: Int) -> StrideTo<Int> {
+        Swift.stride(from: 0, to: limit, by: max(1, limit / 32))
+    }
+}
