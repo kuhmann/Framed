@@ -39,6 +39,19 @@ The Xcode project is generated from `ios/project.yml` with XcodeGen on a GitHub 
 2. Open **Actions → Build iOS app → Run workflow**. A push to `main` that changes `ios/` also starts it.
 3. When the run finishes, it publishes the build as a release (`v1.0.<run number>`) and updates the store source. The IPA is also attached to the run as the `Halfstop-ipa` artifact.
 
+## Automated tests
+
+Every push to `main` also runs the tests in the iOS Simulator. A build is published only when the logic, frame finder and lab tests pass.
+
+- **Logic:** aspect crops, preview mapping, and the guidance rules (direction, lock-in, zoom).
+- **Coach:** a pretend camera pans and zooms across real photos, following each instruction until the frame locks in.
+- **Lab:** crops, photo orientation, every look, every slider, borders, the date stamp and export.
+- **Screens:** the camera and lab, driven with a stand-in feed that shows a photo instead of the camera. This feed exists only in debug builds.
+
+Each run uploads a `test-artifacts` bundle with annotated photos, reports and screenshots. Test photos are CC0, listed in `ios/HalfstopTests/Fixtures/CREDITS.md`.
+
+The simulator's saliency model returns the same heat map for every image, so subject detection on real scenes can only be judged on a phone.
+
 ## Install from a sideloading store
 
 Add this source URL in FlareStore (or any store that reads AltStore sources):
