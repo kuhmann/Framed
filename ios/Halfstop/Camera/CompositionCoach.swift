@@ -204,14 +204,27 @@ final class CompositionCoach {
             return
         }
         // Zooming scales the view around its center.
-        let old = current.subject
-        let scaled = CGRect(x: (old.minX - 0.5) * factor + 0.5, y: (old.minY - 0.5) * factor + 0.5,
-                            width: old.width * factor, height: old.height * factor)
-        guard let box = validBox(scaled), box.width * box.height > scaled.width * scaled.height * 0.6 else {
+        func scaled(_ r: CGRect) -> CGRect {
+            CGRect(x: (r.minX - 0.5) * factor + 0.5, y: (r.minY - 0.5) * factor + 0.5,
+                   width: r.width * factor, height: r.height * factor)
+        }
+        let frame = scaled(current.frame)
+        let focus = CGPoint(x: (current.focusPoint.x - 0.5) * factor + 0.5, y: (current.focusPoint.y - 0.5) * factor + 0.5)
+        let visibleFrame = frame.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        // A big subject can spill past the edges once zoomed in. That is fine while the frame
+        // itself is still in view: keep tracking the part of the subject that remains.
+        guard let box = validBox(scaled(current.subject)), !visibleFrame.isNull,
+              visibleFrame.width * visibleFrame.height > frame.width * frame.height * 0.5 else {
             reset(message: "The subject left the view. Tap the sparkle to look again")
             return
         }
+        // Re-anchor the plan on what is visible, so the frame stays exactly where it was.
+        let unit = Plan.size(box)
         current.subject = box
+        current.focus = CGPoint(x: min(1, max(0, (focus.x - box.minX) / box.width)),
+                                y: min(1, max(0, (focus.y - box.minY) / box.height)))
+        current.frameOffset = CGPoint(x: (frame.minX - box.midX) / unit, y: (frame.minY - box.midY) / unit)
+        current.frameScale = frame.width / unit
         plan = current
         startTracker(on: box)
         guidance.restartZoomCount()

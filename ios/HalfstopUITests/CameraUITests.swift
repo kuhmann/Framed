@@ -72,14 +72,15 @@ final class CameraUITests: XCTestCase {
         sleep(1)
         Screens.save(app, "camera-7-lens-0.5x")
 
+        // Tapping by coordinate skips the accessibility scroll step, which menus in the top bar reject.
         let menu = app.buttons["Aspect ratio 3:4"]
         let square = app.buttons["1:1"]
-        menu.tap()
+        center(of: menu).tap()
         if !waitUntil(timeout: 5, { square.exists && square.isHittable }) {
-            menu.tap()  // the first tap can land while the lens animation is still running
+            center(of: menu).tap()
         }
         XCTAssertTrue(waitUntil(timeout: 5) { square.exists && square.isHittable }, "The aspect ratio menu did not open")
-        square.tap()
+        center(of: square).tap()
         XCTAssertTrue(app.buttons["Aspect ratio 1:1"].waitForExistence(timeout: 5))
         sleep(1)
         Screens.save(app, "camera-8-square")
@@ -154,6 +155,10 @@ final class NoCameraUITests: XCTestCase {
         sleep(2)
         Screens.save(app, "lab-sample")
     }
+}
+
+private func center(of element: XCUIElement) -> XCUICoordinate {
+    element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
 }
 
 private func waitUntil(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
