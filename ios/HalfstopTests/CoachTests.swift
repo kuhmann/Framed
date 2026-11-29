@@ -37,6 +37,28 @@ final class CoachDirectionTests: XCTestCase {
         }
     }
 
+    /// Switching to a longer lens used to drop a frame that grew past the view. Now the coach
+    /// keeps it or finds a new one around the same subject that fits the new lens.
+    func testSwitchingLensesKeepsAFrame() throws {
+        for factor in [2.0, 0.5] as [CGFloat] {
+            let camera = VirtualCamera(scene: try Fixtures.image("market"))
+            camera.setZoom(2)
+            let coach = CompositionCoach()
+            let drawn = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
+            var reading = coach.analyze(try camera.frame(), command: .custom(drawn))
+            XCTAssertNotNil(reading.frame)
+            let applied = camera.applyZoom(factor)
+            reading = coach.analyze(try camera.frame(), command: .lensChanged(applied))
+            let frame = try XCTUnwrap(reading.frame, "\(factor)×: the lens switch dropped the frame (\(reading.instruction))")
+            let visible = frame.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+            XCTAssertFalse(visible.isNull, "\(factor)×: the frame is out of view")
+            XCTAssertLessThanOrEqual(frame.width, 1.3, "\(factor)×: the frame no longer fits the view")
+            XCTAssertGreaterThanOrEqual(frame.width, 0.15, "\(factor)×: the frame shrank to a sliver")
+            reading = coach.analyze(try camera.frame(), command: nil)
+            XCTAssertNotNil(reading.frame, "\(factor)×: lost the subject right after the switch (\(reading.instruction))")
+        }
+    }
+
     func testClearingDropsTheFrame() throws {
         let camera = VirtualCamera(scene: try Fixtures.image("market"))
         let coach = CompositionCoach()

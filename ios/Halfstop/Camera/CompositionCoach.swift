@@ -17,8 +17,11 @@ final class CompositionCoach {
         case tap(CGPoint)
         /// The camera is about to zoom. Tracking pauses so the jump does not lose the subject.
         case zooming
-        /// The camera zoomed by this factor around the center of the view.
+        /// The camera zoomed by this factor around the center of the view, as the coach asked.
         case zoomed(CGFloat)
+        /// The photographer picked another lens, zooming by this factor. The frame is kept when
+        /// it still fits the new view, and found again around the same subject when it does not.
+        case lensChanged(CGFloat)
         /// Use this frame, drawn by the photographer.
         case custom(CGRect)
         /// The photo now covers this part of the view (it changes with the aspect ratio).
@@ -56,6 +59,7 @@ final class CompositionCoach {
         var frameScale: CGFloat     // frame width in subject sizes
         var shape: CGFloat          // frame height over width
         var placement: CGPoint      // focus position inside the frame
+        var isPerson: Bool
 
         static func size(_ box: CGRect) -> CGFloat { sqrt(box.width * box.height) }
 
@@ -100,6 +104,8 @@ final class CompositionCoach {
                 reset(message: CompositionCoach.startMessage)
             case .zoomed(let factor):
                 zoomed(by: factor)
+            case .lensChanged(let factor):
+                lensChanged(by: factor, in: pixelBuffer)
             }
             return reading(light: light, zoomRequest: nil)
         }
@@ -119,14 +125,16 @@ final class CompositionCoach {
                 return reading(light: light, zoomRequest: nil)
             }
             tracker.inputObservation = observation
+            // The frame is sized from the subject, so the tracker's noisy box size would make it
+            // pulse. Follow position briskly and size slowly: real size changes (stepping
+            // closer) are gradual, and zooms rescale the plan directly.
             let previous = current.subject
-            let weight: CGFloat = 0.3
-            current.subject = CGRect(
-                x: previous.minX + (box.minX - previous.minX) * weight,
-                y: previous.minY + (box.minY - previous.minY) * weight,
-                width: previous.width + (box.width - previous.width) * weight,
-                height: previous.height + (box.height - previous.height) * weight
-            )
+            let move: CGFloat = 0.3, grow: CGFloat = 0.06
+            let width = previous.width + (box.width - previous.width) * grow
+            let height = previous.height + (box.height - previous.height) * grow
+            let midX = previous.midX + (box.midX - previous.midX) * move
+            let midY = previous.midY + (box.midY - previous.midY) * move
+            current.subject = CGRect(x: midX - width / 2, y: midY - height / 2, width: width, height: height)
             plan = current
         } catch {
             reset(message: "Lost the subject. Tap the sparkle to look again")
@@ -185,7 +193,8 @@ final class CompositionCoach {
             frameOffset: CGPoint(x: (frame.minX - box.midX) / unit, y: (frame.minY - box.midY) / unit),
             frameScale: frame.width / unit,
             shape: frame.height / frame.width,
-            placement: CGPoint(x: (focus.x - frame.minX) / frame.width, y: (focus.y - frame.minY) / frame.height)
+            placement: CGPoint(x: (focus.x - frame.minX) / frame.width, y: (focus.y - frame.minY) / frame.height),
+            isPerson: subject.isPerson
         )
         startTracker(on: box)
         guidance = Guidance()
@@ -203,22 +212,61 @@ final class CompositionCoach {
             if wasRequested { guidance.zoomLimited = true }
             return
         }
-        // Zooming scales the view around its center.
-        func scaled(_ r: CGRect) -> CGRect {
-            CGRect(x: (r.minX - 0.5) * factor + 0.5, y: (r.minY - 0.5) * factor + 0.5,
-                   width: r.width * factor, height: r.height * factor)
-        }
-        let frame = scaled(current.frame)
-        let focus = CGPoint(x: (current.focusPoint.x - 0.5) * factor + 0.5, y: (current.focusPoint.y - 0.5) * factor + 0.5)
-        let visibleFrame = frame.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        let view = Self.scaled(current, by: factor)
+        let visibleFrame = view.frame.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
         // A big subject can spill past the edges once zoomed in. That is fine while the frame
         // itself is still in view: keep tracking the part of the subject that remains.
-        guard let box = validBox(scaled(current.subject)), !visibleFrame.isNull,
-              visibleFrame.width * visibleFrame.height > frame.width * frame.height * 0.5 else {
+        guard let box = validBox(view.subject), !visibleFrame.isNull,
+              visibleFrame.width * visibleFrame.height > view.frame.width * view.frame.height * 0.5 else {
             reset(message: "The subject left the view. Tap the sparkle to look again")
             return
         }
-        // Re-anchor the plan on what is visible, so the frame stays exactly where it was.
+        reanchor(&current, frame: view.frame, focus: view.focus, on: box)
+    }
+
+    /// The photographer switched lenses with a frame showing. Keep the frame when it still
+    /// suits the new view. When it no longer does (a 2× lens makes it bigger than the view, a
+    /// wider lens makes it tiny), find a new frame around the same subject for this lens.
+    private func lensChanged(by factor: CGFloat, in pixelBuffer: CVPixelBuffer) {
+        guard var current = plan else { return }
+        zoomPause = 0
+        guidance.requestedZoom = false
+        guard abs(factor - 1) >= 0.02 else { return }
+        let view = Self.scaled(current, by: factor)
+        guard let box = validBox(view.subject), CGRect(x: 0, y: 0, width: 1, height: 1).contains(view.focus) else {
+            reset(message: "Your subject is outside this lens. Tap the sparkle to look again")
+            return
+        }
+        let size = view.frame.width / home.width
+        let visible = view.frame.intersection(home)
+        let fits = (0.8...1.25).contains(size) && !visible.isNull &&
+            visible.width * visible.height >= view.frame.width * view.frame.height * 0.8
+        guard !fits, let scene = SceneMap(pixelBuffer: pixelBuffer) else {
+            reanchor(&current, frame: view.frame, focus: view.focus, on: box)
+            return
+        }
+        let subject = Subject(box: box,
+                              focus: CGPoint(x: min(1, max(0, (view.focus.x - box.minX) / box.width)),
+                                             y: min(1, max(0, (view.focus.y - box.minY) / box.height))),
+                              isPerson: current.isPerson)
+        let result = FrameFinder.best(for: subject, in: scene, home: home, baseline: 1)
+        follow(subject, in: result.frame,
+               message: result.improvesOnCurrent ? "New frame for this lens. Follow the line" : "This frame already works")
+    }
+
+    /// The plan's frame, subject and focus point after the view zooms by `factor` around its center.
+    private static func scaled(_ plan: Plan, by factor: CGFloat) -> (frame: CGRect, subject: CGRect, focus: CGPoint) {
+        func rect(_ r: CGRect) -> CGRect {
+            CGRect(x: (r.minX - 0.5) * factor + 0.5, y: (r.minY - 0.5) * factor + 0.5,
+                   width: r.width * factor, height: r.height * factor)
+        }
+        let focus = plan.focusPoint
+        return (rect(plan.frame), rect(plan.subject),
+                CGPoint(x: (focus.x - 0.5) * factor + 0.5, y: (focus.y - 0.5) * factor + 0.5))
+    }
+
+    /// Anchors the plan on the visible part of the subject, so the frame stays exactly where it is.
+    private func reanchor(_ current: inout Plan, frame: CGRect, focus: CGPoint, on box: CGRect) {
         let unit = Plan.size(box)
         current.subject = box
         current.focus = CGPoint(x: min(1, max(0, (focus.x - box.minX) / box.width)),

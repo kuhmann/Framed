@@ -44,6 +44,21 @@ final class CameraUITests: XCTestCase {
         notes.append("Cleared: \(guidance)")
     }
 
+    func testSwitchingLensesKeepsTheFrame() throws {
+        app.buttons["Find a frame"].tap()
+        let clear = app.buttons["Clear frame"]
+        XCTAssertTrue(clear.waitForExistence(timeout: 20), "No frame appeared after tapping the sparkle (\(guidance))")
+        sleep(1)
+        for lens in ["Lens 2×", "Lens 0.5×", "Lens 1×"] {
+            app.buttons[lens].tap()
+            sleep(3)
+            let name = lens.replacingOccurrences(of: "Lens ", with: "")
+            Screens.save(app, "lens-switch-\(name)")
+            notes.append("After \(name): \(guidance)")
+            XCTAssertTrue(clear.exists, "Switching to \(name) dropped the frame (\(guidance))")
+        }
+    }
+
     func testTapASubjectAndDrawAFrame() throws {
         let viewfinder = app.otherElements["viewfinder"]
         XCTAssertTrue(viewfinder.exists)

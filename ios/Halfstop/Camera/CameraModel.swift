@@ -235,8 +235,8 @@ final class CameraModel: NSObject, ObservableObject {
             guard let self = self, let before = self.currentZoom else { return }
             self.applyZoom(lens.zoom)
             self.publishZoom()
-            // Keep any suggested frame: the coach rescales it to the new zoom.
-            self.send(.zoomed((self.currentZoom ?? before) / before), afterFrames: 8)
+            // Keep any suggested frame: the coach rescales it, or finds a new one for this lens.
+            self.send(.lensChanged((self.currentZoom ?? before) / before), afterFrames: 8)
         }
     }
 

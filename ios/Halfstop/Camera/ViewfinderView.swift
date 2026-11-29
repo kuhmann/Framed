@@ -453,8 +453,9 @@ struct ThirdsGrid: View {
     }
 }
 
-/// The suggested frame as a rounded yellow outline, with a dashed line from the subject to a
-/// crosshair where it belongs. Once lined up, the outline settles on the photo's edges and glows.
+/// The suggested frame as a rounded yellow outline, with a dot at its center and a dashed line
+/// to a crosshair at the center of the photo. Moving the phone the way the guidance says brings
+/// the dot onto the crosshair. Once lined up, the outline settles on the photo's edges and glows.
 struct CompositionOverlay: View {
     let reading: CompositionCoach.Reading
     let mapping: FillMapping
@@ -469,19 +470,23 @@ struct CompositionOverlay: View {
                     .shadow(color: reading.aligned ? Theme.accent.opacity(0.8) : .clear, radius: 8)
                     .frame(width: rect.width, height: rect.height)
                     .position(x: rect.midX, y: rect.midY)
-            }
-            if let focus = reading.focus, let target = reading.target, !reading.aligned {
-                let from = mapping.point(focus)
-                let to = mapping.point(target)
-                Path { path in
-                    path.move(to: from)
-                    path.addLine(to: to)
+                if !reading.aligned {
+                    let from = CGPoint(x: rect.midX, y: rect.midY)
+                    let to = CGPoint(x: home.midX, y: home.midY)
+                    Path { path in
+                        path.move(to: from)
+                        path.addLine(to: to)
+                    }
+                    .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [5, 6]))
+                    Circle()
+                        .fill(Theme.accent)
+                        .frame(width: 10, height: 10)
+                        .position(from)
+                    Crosshair()
+                        .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                        .frame(width: 22, height: 22)
+                        .position(to)
                 }
-                .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [5, 6]))
-                Crosshair()
-                    .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                    .frame(width: 22, height: 22)
-                    .position(to)
             }
         }
         .animation(.easeOut(duration: 0.25), value: reading.aligned)

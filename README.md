@@ -7,9 +7,10 @@ A personal iPhone camera for composed, film-toned photos. It's a native SwiftUI 
 **Find a frame**
 1. Tap the sparkle button. Halfstop widens to the ultra-wide lens so it can see more of the scene.
 2. It maps where the eye goes, finds the subject (people first), and scores a few thousand possible frames. The scoring weighs rule of thirds, subject size, clean edges, and not cutting things in half.
-3. The best frame appears as a rounded yellow outline, with a dashed line from the subject to a crosshair where it belongs. The outline follows the subject as you move.
-4. Follow the dashed line to pan the box to the center. Hold still and Halfstop zooms to match it, then you fine-tune the pan.
-5. When it locks, the frame glows yellow, the shutter ring turns yellow and the phone taps you.
+3. The best frame appears as a rounded yellow outline, with a dot at its center and a dashed line to a crosshair at the center of the photo. The outline follows the subject as you move.
+4. Move the phone until the dot sits on the crosshair. Hold still and Halfstop zooms to match the frame, then you fine-tune the pan.
+5. Switching lenses keeps the frame when it still fits. When it no longer fits the new lens, Halfstop finds a new frame around the same subject.
+6. When it locks, the frame glows yellow, the shutter ring turns yellow and the phone taps you.
 
 Other ways to frame:
 - **Tap a subject** to have Halfstop build the frame around it. The tap also sets focus and exposure there.
