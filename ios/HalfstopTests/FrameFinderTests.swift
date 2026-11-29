@@ -13,6 +13,7 @@ final class FrameFinderTests: XCTestCase {
     }
 
     func testFindsTheDiscAsTheSubject() throws {
+        try XCTSkipIf(Saliency.isPlaceholder, "This simulator's saliency model ignores the image. Check subjects on a phone.")
         let center = CGPoint(x: 0.3, y: 0.4)
         let (map, _) = try scene(discAt: center)
         let subject = Subject.primary(in: map)

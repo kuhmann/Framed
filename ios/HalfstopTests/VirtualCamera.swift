@@ -21,10 +21,12 @@ final class VirtualCamera {
         center = CGPoint(x: CGFloat(scene.width) / 2, y: CGFloat(scene.height) / 2)
     }
 
-    /// The window at zoom 1: the largest 3:4 portrait rectangle that fits the scene.
+    /// The window at zoom 1. It covers 60% of the largest 3:4 rectangle that fits the photo, so
+    /// there is scene left to pan into on every side, as there is in the real world.
     private var widest: CGSize {
         let w = CGFloat(scene.width), h = CGFloat(scene.height)
-        return w / h > 0.75 ? CGSize(width: h * 0.75, height: h) : CGSize(width: w, height: w / 0.75)
+        let fit = w / h > 0.75 ? CGSize(width: h * 0.75, height: h) : CGSize(width: w, height: w / 0.75)
+        return CGSize(width: fit.width * 0.6, height: fit.height * 0.6)
     }
 
     var window: CGRect {

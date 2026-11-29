@@ -16,10 +16,6 @@ struct SceneMap {
         let attention = VNGenerateAttentionBasedSaliencyImageRequest()
         let objectness = VNGenerateObjectnessBasedSaliencyImageRequest()
         let faceRequest = VNDetectFaceRectanglesRequest()
-        #if targetEnvironment(simulator)
-        // The simulator has no Neural Engine, so these run on the CPU there.
-        for request in [attention, objectness, faceRequest] as [VNRequest] { request.usesCPUOnly = true }
-        #endif
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
         do {
             try handler.perform([attention, objectness, faceRequest])

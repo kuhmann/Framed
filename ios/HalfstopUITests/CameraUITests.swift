@@ -72,9 +72,13 @@ final class CameraUITests: XCTestCase {
         sleep(1)
         Screens.save(app, "camera-7-lens-0.5x")
 
-        app.buttons["Aspect ratio 3:4"].tap()
+        let menu = app.buttons["Aspect ratio 3:4"]
         let square = app.buttons["1:1"]
-        XCTAssertTrue(square.waitForExistence(timeout: 5), "The aspect ratio menu did not open")
+        menu.tap()
+        if !waitUntil(timeout: 5, { square.exists && square.isHittable }) {
+            menu.tap()  // the first tap can land while the lens animation is still running
+        }
+        XCTAssertTrue(waitUntil(timeout: 5) { square.exists && square.isHittable }, "The aspect ratio menu did not open")
         square.tap()
         XCTAssertTrue(app.buttons["Aspect ratio 1:1"].waitForExistence(timeout: 5))
         sleep(1)
@@ -108,12 +112,11 @@ final class CameraUITests: XCTestCase {
         }
 
         app.buttons["Looks"].tap()
-        let look = app.buttons["Quiet Mono"]
-        if look.waitForExistence(timeout: 3) {
-            look.tap()
-            sleep(2)
-            Screens.save(app, "lab-5-mono-look")
-        }
+        let look = app.buttons["Tidewater"]
+        XCTAssertTrue(look.waitForExistence(timeout: 3))
+        look.tap()
+        sleep(3)
+        Screens.save(app, "lab-5-another-look")
 
         app.buttons["Retake"].tap()
         let discard = app.buttons["Discard shot"]

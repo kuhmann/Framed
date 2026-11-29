@@ -1,5 +1,6 @@
 import CoreImage
 import CoreVideo
+import Vision
 import UIKit
 import XCTest
 @testable import Halfstop
@@ -157,4 +158,27 @@ enum Pixels {
         }
         return total / max(n, 1) / 255
     }
+}
+
+/// Some simulators ship a placeholder saliency model that returns the same heat map for every
+/// image. Tests that need real saliency skip themselves there.
+enum Saliency {
+    static let isPlaceholder: Bool = {
+        func heat(_ image: CGImage) -> [Float]? {
+            guard let buffer = try? Pixels.buffer(from: image, width: 300, height: 400) else { return nil }
+            let request = VNGenerateAttentionBasedSaliencyImageRequest()
+            try? VNImageRequestHandler(cvPixelBuffer: buffer, orientation: .up).perform([request])
+            guard let map = request.results?.first?.pixelBuffer else { return nil }
+            CVPixelBufferLockBaseAddress(map, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(map, .readOnly) }
+            let w = CVPixelBufferGetWidth(map), h = CVPixelBufferGetHeight(map), stride = CVPixelBufferGetBytesPerRow(map)
+            guard let base = CVPixelBufferGetBaseAddress(map) else { return nil }
+            return (0..<h).flatMap { y in
+                Array(UnsafeBufferPointer(start: (base + y * stride).assumingMemoryBound(to: Float32.self), count: w))
+            }
+        }
+        let a = heat(Pixels.disc(at: CGPoint(x: 0.2, y: 0.2)))
+        let b = heat(Pixels.disc(at: CGPoint(x: 0.8, y: 0.8)))
+        return a != nil && a == b
+    }()
 }

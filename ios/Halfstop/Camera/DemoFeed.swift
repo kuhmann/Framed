@@ -44,11 +44,11 @@ final class DemoFeed {
         return CGRect(x: (w - size.width) / 2, y: (h - size.height) / 2, width: size.width, height: size.height).integral
     }
 
-    /// Sends about 15 frames a second on `queue`: the analysis buffer and the same frame as an image.
+    /// Sends about 8 frames a second on `queue`: the analysis buffer and the same frame as an image.
     func start(on queue: DispatchQueue, frame: @escaping (CVPixelBuffer, CGImage) -> Void) {
         guard timer == nil else { return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(66))
+        timer.schedule(deadline: .now(), repeating: .milliseconds(125))
         timer.setEventHandler { [weak self] in
             guard let self = self, let rendered = self.render() else { return }
             frame(rendered.buffer, rendered.image)
