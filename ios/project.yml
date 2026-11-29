@@ -52,6 +52,9 @@ targets:
     platform: iOS
     sources:
       - path: HalfstopUITests
+      # The stand-in camera feed shows this photo during screen tests.
+      - path: HalfstopTests/Fixtures/dog.jpg
+        buildPhase: resources
     dependencies:
       - target: Halfstop
     settings:

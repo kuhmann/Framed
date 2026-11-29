@@ -107,23 +107,54 @@ enum Pixels {
         }
     }
 
+    /// RGBA bytes of `image` drawn at `width` by `height`. Row 0 is the top.
+    static func rgba(_ image: CGImage, width: Int, height: Int) -> [UInt8] {
+        var data = [UInt8](repeating: 0, count: width * height * 4)
+        let context = CGContext(data: &data, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                space: rgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.interpolationQuality = .medium
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return data
+    }
+
+    private static func pixelRange(_ region: CGRect, width: Int, height: Int) -> (Range<Int>, Range<Int>) {
+        let x0 = max(0, Int(region.minX * CGFloat(width))), x1 = min(width, max(x0 + 1, Int(region.maxX * CGFloat(width))))
+        let y0 = max(0, Int(region.minY * CGFloat(height))), y1 = min(height, max(y0 + 1, Int(region.maxY * CGFloat(height))))
+        return (x0..<x1, y0..<y1)
+    }
+
     /// Average RGB of a normalized region (top-left origin), each channel 0 to 1.
     static func average(_ image: CGImage, in region: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) -> (r: Double, g: Double, b: Double) {
         let w = image.width, h = image.height
-        var data = [UInt8](repeating: 0, count: w * h * 4)
-        let context = CGContext(data: &data, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: rgb,
-                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-        let x0 = Int(region.minX * CGFloat(w)), x1 = max(x0 + 1, Int(region.maxX * CGFloat(w)))
-        let y0 = Int(region.minY * CGFloat(h)), y1 = max(y0 + 1, Int(region.maxY * CGFloat(h)))
+        let data = rgba(image, width: w, height: h)
+        let (xs, ys) = pixelRange(region, width: w, height: h)
         var r = 0.0, g = 0.0, b = 0.0, n = 0.0
-        for y in max(0, y0)..<min(h, y1) {
-            for x in max(0, x0)..<min(w, x1) {
+        for y in ys {
+            for x in xs {
                 let i = (y * w + x) * 4
                 r += Double(data[i]); g += Double(data[i + 1]); b += Double(data[i + 2]); n += 1
             }
         }
         n = max(n, 1)
         return (r / n / 255, g / n / 255, b / n / 255)
+    }
+
+    /// Mean absolute difference per channel between two images over a normalized region, 0 to 1.
+    /// Images of different sizes are compared at a common small size.
+    static func difference(_ a: CGImage, _ b: CGImage, in region: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)) -> Double {
+        let sameSize = a.width == b.width && a.height == b.height
+        let w = sameSize ? a.width : 160
+        let h = sameSize ? a.height : max(1, Int(160 * CGFloat(a.height) / CGFloat(a.width)))
+        let pa = rgba(a, width: w, height: h), pb = rgba(b, width: w, height: h)
+        let (xs, ys) = pixelRange(region, width: w, height: h)
+        var total = 0.0, n = 0.0
+        for y in ys {
+            for x in xs {
+                let i = (y * w + x) * 4
+                for c in 0..<3 { total += abs(Double(pa[i + c]) - Double(pb[i + c])) }
+                n += 3
+            }
+        }
+        return total / max(n, 1) / 255
     }
 }

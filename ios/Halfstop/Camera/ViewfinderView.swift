@@ -120,7 +120,7 @@ struct ViewfinderView: View {
             let home = camera.aspect.home
             let homeRect = mapping.rect(home)
             ZStack {
-                CameraPreview(session: camera.session, isRunning: camera.status == .running)
+                preview(size: geo.size)
                 if camera.status == .running {
                     AspectMask(home: homeRect, size: geo.size)
                     if showGrid { ThirdsGrid(area: homeRect) }
@@ -159,6 +159,8 @@ struct ViewfinderView: View {
                 }
             }
             .contentShape(Rectangle())
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("viewfinder")
             .gesture(drawGesture(mapping: mapping, home: home))
             .onTapGesture(coordinateSpace: .local) { location in
                 guard camera.status == .running else { return }
@@ -169,6 +171,23 @@ struct ViewfinderView: View {
         }
         .aspectRatio(3.0 / 4.0, contentMode: .fit)
         .clipped()
+    }
+
+    @ViewBuilder
+    private func preview(size: CGSize) -> some View {
+        #if DEBUG
+        if let frame = camera.demoFrame {
+            Image(decorative: frame, scale: 1)
+                .resizable()
+                .scaledToFill()
+                .frame(width: size.width, height: size.height)
+                .clipped()
+        } else {
+            CameraPreview(session: camera.session, isRunning: camera.status == .running)
+        }
+        #else
+        CameraPreview(session: camera.session, isRunning: camera.status == .running)
+        #endif
     }
 
     /// Drag across the viewfinder to draw your own frame at the current aspect ratio.
@@ -266,6 +285,7 @@ struct ViewfinderView: View {
             .contentTransition(.opacity)
             .animation(.easeOut(duration: 0.2), value: camera.reading.instruction)
             .accessibilityAddTraits(.updatesFrequently)
+            .accessibilityIdentifier("guidance")
     }
 
     private var zoomRow: some View {

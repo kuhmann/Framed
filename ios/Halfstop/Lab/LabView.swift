@@ -502,6 +502,7 @@ struct LabView: View {
                 .background(Capsule().fill(model.saveState == .saved ? Theme.paper : Theme.accent))
             }
             .disabled(model.saveState == .working || model.saveState == .saved)
+            .accessibilityIdentifier("save")
         }
     }
 }

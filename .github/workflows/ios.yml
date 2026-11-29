@@ -160,6 +160,9 @@ jobs:
         continue-on-error: true
         run: |
           mkdir -p test-artifacts results
+          # Grant camera access up front so no permission alert blocks the screens.
+          xcrun simctl boot "$SIM" 2>/dev/null || true
+          xcrun simctl privacy "$SIM" grant camera local.halfstop.app || true
           set +e
           TEST_RUNNER_ARTIFACTS_DIR="$PWD/test-artifacts" xcodebuild test-without-building \
             -project Halfstop.xcodeproj -scheme Halfstop -destination "id=$SIM" -derivedDataPath build \

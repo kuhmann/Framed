@@ -68,6 +68,11 @@ final class CameraModel: NSObject, ObservableObject {
     /// Self-timer length in seconds: 0, 3 or 10.
     @Published private(set) var timerSeconds = 0
     @Published private(set) var countdown: Int?
+    #if DEBUG
+    /// The latest stand-in frame when running with `-demoCamera`.
+    @Published private(set) var demoFrame: CGImage?
+    private var demo: DemoFeed?
+    #endif
 
     let exposureRange: ClosedRange<Float> = -2...2
 
@@ -95,6 +100,12 @@ final class CameraModel: NSObject, ObservableObject {
     // MARK: Lifecycle
 
     func start() {
+        #if DEBUG
+        if DemoFeed.isRequested {
+            startDemo()
+            return
+        }
+        #endif
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             run()
@@ -114,10 +125,46 @@ final class CameraModel: NSObject, ObservableObject {
 
     func stop() {
         sessionQueue.async { [weak self] in
-            guard let self = self, self.session.isRunning else { return }
-            self.session.stopRunning()
+            guard let self = self else { return }
+            #if DEBUG
+            self.demo?.stop()
+            #endif
+            if self.session.isRunning { self.session.stopRunning() }
         }
     }
+
+    #if DEBUG
+    /// Runs the viewfinder from a photo instead of the camera, for simulator tests.
+    private func startDemo() {
+        sessionQueue.async { [weak self] in
+            guard let self = self else { return }
+            if self.demo == nil {
+                guard let feed = DemoFeed() else {
+                    DispatchQueue.main.async { self.status = .unavailable }
+                    return
+                }
+                self.demo = feed
+                self.mainZoom = feed.mainZoom
+                feed.setZoom(feed.mainZoom)
+                let lensList = [1, 2, 4].enumerated().map { index, zoom in
+                    Lens(id: index, label: Self.label(CGFloat(zoom) / feed.mainZoom), zoom: CGFloat(zoom))
+                }
+                DispatchQueue.main.async {
+                    self.lenses = lensList
+                    self.activeLens = lensList[1]
+                    self.exposureReadout = "1/120 · ISO 100"
+                }
+            }
+            self.demo?.start(on: self.frameQueue) { [weak self] buffer, image in
+                guard let self = self else { return }
+                self.process(buffer)
+                DispatchQueue.main.async { self.demoFrame = image }
+            }
+            self.publishZoom()
+            DispatchQueue.main.async { self.status = .running }
+        }
+    }
+    #endif
 
     private func run() {
         sessionQueue.async { [weak self] in
@@ -185,25 +232,49 @@ final class CameraModel: NSObject, ObservableObject {
         activeLens = lens
         send(.zooming)
         sessionQueue.async { [weak self] in
-            guard let self = self, let device = self.device else { return }
-            let before = device.videoZoomFactor
-            self.setZoom(lens.zoom, on: device)
+            guard let self = self, let before = self.currentZoom else { return }
+            self.applyZoom(lens.zoom)
             self.publishZoom()
             // Keep any suggested frame: the coach rescales it to the new zoom.
-            self.send(.zoomed(device.videoZoomFactor / before), afterFrames: 8)
+            self.send(.zoomed((self.currentZoom ?? before) / before), afterFrames: 8)
         }
     }
 
     private func zoom(by factor: CGFloat) {
         sessionQueue.async { [weak self] in
-            guard let self = self, let device = self.device else { return }
-            let before = device.videoZoomFactor
-            self.setZoom(before * factor, on: device)
+            guard let self = self, let before = self.currentZoom else { return }
+            self.applyZoom(before * factor)
             self.publishZoom()
-            let actual = device.videoZoomFactor / before
+            let actual = (self.currentZoom ?? before) / before
             // A lens switch inside the virtual camera can stall a few frames past the zoom.
             self.send(.zoomed(actual), afterFrames: abs(actual - 1) < 0.01 ? 0 : 8)
         }
+    }
+
+    /// The zoom factor right now, from the camera or the stand-in feed. Session queue only.
+    private var currentZoom: CGFloat? {
+        #if DEBUG
+        if let demo = demo { return demo.zoom }
+        #endif
+        return device?.videoZoomFactor
+    }
+
+    /// The widest zoom available. Session queue only.
+    private var widestZoom: CGFloat {
+        #if DEBUG
+        if demo != nil { return 1 }
+        #endif
+        return device?.minAvailableVideoZoomFactor ?? 1
+    }
+
+    private func applyZoom(_ zoom: CGFloat) {
+        #if DEBUG
+        if let demo = demo {
+            demo.setZoom(min(zoom, mainZoom * 6))
+            return
+        }
+        #endif
+        if let device = device { setZoom(zoom, on: device) }
     }
 
     private func setZoom(_ zoom: CGFloat, on device: AVCaptureDevice) {
@@ -215,8 +286,7 @@ final class CameraModel: NSObject, ObservableObject {
     }
 
     private func publishZoom() {
-        guard let device = device else { return }
-        let zoom = device.videoZoomFactor
+        guard let zoom = currentZoom else { return }
         let text = Self.label(zoom / mainZoom)
         DispatchQueue.main.async {
             self.zoomText = text
@@ -264,12 +334,11 @@ final class CameraModel: NSObject, ObservableObject {
         guard status == .running else { return }
         isScouting = true
         sessionQueue.async { [weak self] in
-            guard let self = self, let device = self.device else { return }
-            let before = device.videoZoomFactor
-            let widest = device.minAvailableVideoZoomFactor
+            guard let self = self, let before = self.currentZoom else { return }
+            let widest = self.widestZoom
             self.send(.notice("Looking for a frame"))
             if before > widest + 0.01 {
-                self.setZoom(widest, on: device)
+                self.applyZoom(widest)
                 self.publishZoom()
                 // Your framing now covers widest/before of the wider view.
                 self.send(.scout(baseline: widest / before), afterFrames: 8)  // let the wider lens settle
@@ -402,6 +471,19 @@ final class CameraModel: NSObject, ObservableObject {
         pendingCrops = (home, suggested)
         lock.unlock()
 
+        #if DEBUG
+        if let demo = demo {
+            let suggestedCrop = suggested
+            sessionQueue.async { [weak self] in
+                let source = demo.snapshot().map {
+                    LabSource(image: CIImage(cgImage: $0), fromCamera: true, crop: home, suggestedCrop: suggestedCrop)
+                }
+                self?.finishCapture(source)
+            }
+            return
+        }
+        #endif
+
         sessionQueue.async { [weak self] in
             guard let self = self else { return }
             let settings = AVCapturePhotoSettings()
@@ -415,6 +497,11 @@ final class CameraModel: NSObject, ObservableObject {
 extension CameraModel: AVCaptureVideoDataOutputSampleBufferDelegate {
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        process(pixelBuffer)
+    }
+
+    /// Runs one camera frame through the coach. Frame queue only.
+    fileprivate func process(_ pixelBuffer: CVPixelBuffer) {
         frameCount += 1
         let command = takeCommand()
         // Every other frame is enough for steady guidance and keeps the phone cool.
@@ -455,13 +542,15 @@ extension CameraModel: AVCapturePhotoCaptureDelegate {
         let crops = pendingCrops
         lock.unlock()
         var source: LabSource?
-        var thumbnail: CGImage?
         if error == nil, let data = photo.fileDataRepresentation() {
             source = LabSource(data: data, fromCamera: true, crop: crops.home, suggestedCrop: crops.suggested)
-            if let image = source?.image {
-                thumbnail = Developer.cgImage(Developer.downscaled(image, longEdge: 160))
-            }
         }
+        finishCapture(source)
+    }
+
+    /// Hands a finished photo to the lab and updates the library thumbnail.
+    fileprivate func finishCapture(_ source: LabSource?) {
+        let thumbnail = source.flatMap { Developer.cgImage(Developer.downscaled($0.image, longEdge: 160)) }
         DispatchQueue.main.async {
             self.isCapturing = false
             if let thumbnail = thumbnail { self.lastShot = thumbnail }
