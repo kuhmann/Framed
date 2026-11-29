@@ -116,6 +116,23 @@ final class GuidanceTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(step.zoom), 1 / 1.3, accuracy: 0.0001)
     }
 
+    func testANearDiagonalOffsetDoesNotFlipDirections() {
+        var guidance = Guidance()
+        XCTAssertEqual(guidance.update(frame: frame(dx: 0.2, dy: 0.18), home: home).message, "Move your phone right")
+        // The vertical offset edges ahead, but not by enough to switch the instruction.
+        XCTAssertEqual(guidance.update(frame: frame(dx: 0.18, dy: 0.2), home: home).message, "Move your phone right")
+        // Clearly vertical now.
+        XCTAssertEqual(guidance.update(frame: frame(dx: 0.1, dy: 0.2), home: home).message, "Move your phone down")
+    }
+
+    func testAWobbleWhileHoldingStillKeepsCountingTowardTheZoom() {
+        var guidance = Guidance()
+        for _ in 0..<3 { _ = guidance.update(frame: frame(size: 0.5), home: home) }
+        // A 0.07 drift would start a pan from scratch, but not once the hold has begun.
+        XCTAssertEqual(guidance.update(frame: frame(dx: 0.07, size: 0.5), home: home).message, "Hold still to zoom in")
+        XCTAssertEqual(guidance.update(frame: frame(dx: 0.12, size: 0.5), home: home).message, "Move your phone right")
+    }
+
     func testPansBeforeZooming() {
         var guidance = Guidance()
         for _ in 0..<20 {

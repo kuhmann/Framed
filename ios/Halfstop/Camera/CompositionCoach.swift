@@ -43,6 +43,8 @@ final class CompositionCoach {
         var aligned: Bool
         /// Set on the one reading where the coach wants the camera to zoom by this factor.
         var zoomRequest: CGFloat?
+        /// The view is mid-zoom, so the frame's position is stale until the zoom reports back.
+        var zooming = false
 
         static let idle = Reading(frame: nil, subject: nil, focus: nil, target: nil,
                                   instruction: CompositionCoach.startMessage,
@@ -312,7 +314,8 @@ final class CompositionCoach {
         }
         let target = CGPoint(x: home.minX + plan.placement.x * home.width, y: home.minY + plan.placement.y * home.height)
         return Reading(frame: plan.frame, subject: plan.subject, focus: plan.focusPoint, target: target,
-                       instruction: message, light: light, aligned: guidance.isAligned, zoomRequest: zoomRequest)
+                       instruction: message, light: light, aligned: guidance.isAligned, zoomRequest: zoomRequest,
+                       zooming: zoomPause > 0)
     }
 
     private func validBox(_ box: CGRect) -> CGRect? {
@@ -379,6 +382,8 @@ struct Guidance {
     private(set) var isAligned = false
     private var alignedFrames = 0
     private var centeredFrames = 0
+    /// The axis of the last pan instruction, so near-diagonal offsets do not flip between two.
+    private var pansSideways: Bool?
     /// The last step asked for a zoom that has not been reported back yet.
     var requestedZoom = false
     /// The camera could not zoom any further, so the photographer has to move instead.
@@ -403,13 +408,23 @@ struct Guidance {
         if isAligned { return Step(message: "Locked in. Take it") }
 
         let sizeRight = abs(size - 1) < 0.1
-        if offset > 0.06 || sizeRight {
+        // Once holding still for a zoom, a small wobble should not switch back to panning.
+        let panThreshold: CGFloat = centeredFrames > 0 ? 0.09 : 0.06
+        if offset > panThreshold || sizeRight {
             centeredFrames = 0
-            if abs(dx) >= abs(dy) {
+            let sideways: Bool
+            switch pansSideways {
+            case true?: sideways = abs(dx) * 1.3 >= abs(dy)
+            case false?: sideways = abs(dx) > abs(dy) * 1.3
+            case nil: sideways = abs(dx) >= abs(dy)
+            }
+            pansSideways = sideways
+            if sideways {
                 return Step(message: dx > 0 ? "Move your phone right" : "Move your phone left")
             }
             return Step(message: dy > 0 ? "Move your phone down" : "Move your phone up")
         }
+        pansSideways = nil
 
         // Centered, but the frame is bigger or smaller than the view.
         if zoomLimited { return Step(message: size < 1 ? "Step closer" : "Step back") }

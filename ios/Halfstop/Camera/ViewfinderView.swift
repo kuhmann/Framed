@@ -282,8 +282,7 @@ struct ViewfinderView: View {
             .multilineTextAlignment(.center)
             .lineLimit(2)
             .padding(.horizontal, 24)
-            .contentTransition(.opacity)
-            .animation(.easeOut(duration: 0.2), value: camera.reading.instruction)
+            // No cross-fade: two instructions fading over each other read as garbled text.
             .accessibilityAddTraits(.updatesFrequently)
             .accessibilityIdentifier("guidance")
     }
@@ -490,6 +489,9 @@ struct CompositionOverlay: View {
             }
         }
         .animation(.easeOut(duration: 0.25), value: reading.aligned)
+        // While the view zooms the frame's position is stale, so fade it out instead of letting it jump.
+        .opacity(reading.zooming ? 0 : 1)
+        .animation(.easeOut(duration: 0.15), value: reading.zooming)
         .allowsHitTesting(false)
     }
 }
