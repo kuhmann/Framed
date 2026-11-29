@@ -94,12 +94,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Select Xcode
+      # Tests use the runner's default Xcode, which has simulator runtimes installed.
+      - name: Show Xcode
         run: |
-          if [ -d /Applications/Xcode_16.4.app ]; then
-            sudo xcode-select -s /Applications/Xcode_16.4.app
-          fi
           xcodebuild -version
+          xcrun simctl list runtimes available
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -132,12 +131,32 @@ jobs:
           set +e
           TEST_RUNNER_ARTIFACTS_DIR="$PWD/test-artifacts" xcodebuild test-without-building \
             -project Halfstop.xcodeproj -scheme Halfstop -destination "id=$SIM" -derivedDataPath build \
-            -only-testing:HalfstopTests -resultBundlePath results/unit.xcresult > unit.log 2>&1
+            -only-testing:HalfstopTests \
+            -skip-testing:HalfstopTests/FrameFinderQualityTests \
+            -skip-testing:HalfstopTests/CoachSimulationTests \
+            -resultBundlePath results/unit.xcresult > unit.log 2>&1
           status=$?
           grep -E "error:|Test Case .* (passed|failed)|Executed" unit.log
           exit $status
 
+      # Real photos and simulated panning: judged from the saved pictures, so they only report.
+      - name: Photo quality tests
+        if: success() || failure()
+        continue-on-error: true
+        run: |
+          mkdir -p test-artifacts results
+          set +e
+          TEST_RUNNER_ARTIFACTS_DIR="$PWD/test-artifacts" xcodebuild test-without-building \
+            -project Halfstop.xcodeproj -scheme Halfstop -destination "id=$SIM" -derivedDataPath build \
+            -only-testing:HalfstopTests/FrameFinderQualityTests \
+            -only-testing:HalfstopTests/CoachSimulationTests \
+            -resultBundlePath results/quality.xcresult > quality.log 2>&1
+          status=$?
+          grep -E "error:|Test Case .* (passed|failed)|Executed" quality.log
+          exit $status
+
       - name: Screen tests
+        if: success() || failure()
         continue-on-error: true
         run: |
           mkdir -p test-artifacts results

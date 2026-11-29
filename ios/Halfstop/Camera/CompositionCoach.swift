@@ -77,13 +77,9 @@ final class CompositionCoach {
     private var plan: Plan?
     private var home = CGRect(x: 0, y: 0, width: 1, height: 1)
     private var message = CompositionCoach.startMessage
-    private var alignedFrames = 0
-    private var isAligned = false
-    private var centeredFrames = 0
+    private var guidance = Guidance()
     /// Frames left to wait for a zoom to finish. Tracking pauses meanwhile.
     private var zoomPause = 0
-    private var requestedZoom = false
-    private var zoomLimited = false
 
     func analyze(_ pixelBuffer: CVPixelBuffer, command: Command?) -> Reading {
         let light = lightDescription(pixelBuffer)
@@ -192,23 +188,19 @@ final class CompositionCoach {
             placement: CGPoint(x: (focus.x - frame.minX) / frame.width, y: (focus.y - frame.minY) / frame.height)
         )
         startTracker(on: box)
-        alignedFrames = 0
-        isAligned = false
-        centeredFrames = 0
+        guidance = Guidance()
         zoomPause = 0
-        requestedZoom = false
-        zoomLimited = false
         self.message = message
     }
 
     private func zoomed(by factor: CGFloat) {
         guard var current = plan else { return }
         zoomPause = 0
-        let wasRequested = requestedZoom
-        requestedZoom = false
+        let wasRequested = guidance.requestedZoom
+        guidance.requestedZoom = false
         if abs(factor - 1) < 0.02 {
             // A zoom the coach asked for that did not happen means the camera is at its limit.
-            if wasRequested { zoomLimited = true }
+            if wasRequested { guidance.zoomLimited = true }
             return
         }
         // Zooming scales the view around its center.
@@ -222,7 +214,7 @@ final class CompositionCoach {
         current.subject = box
         plan = current
         startTracker(on: box)
-        centeredFrames = 0
+        guidance.restartZoomCount()
     }
 
     private func startTracker(on box: CGRect) {
@@ -240,59 +232,18 @@ final class CompositionCoach {
     /// Updates the message and returns a zoom factor when it is time to zoom.
     private func updateGuidance() -> CGFloat? {
         guard let frame = plan?.frame else { return nil }
-        let size = frame.width / home.width
-        let dx = frame.midX - home.midX
-        let dy = frame.midY - home.midY
-        let offset = max(abs(dx), abs(dy))
-
-        // Separate enter and exit thresholds keep the aligned state from flickering.
-        if isAligned {
-            if offset > 0.07 || abs(size - 1) > 0.16 { isAligned = false }
-        } else {
-            alignedFrames = (offset < 0.04 && abs(size - 1) < 0.1) ? alignedFrames + 1 : 0
-            if alignedFrames >= 5 { isAligned = true }
-        }
-        if isAligned {
-            message = "Locked in. Take it"
-            return nil
-        }
-
-        let sizeRight = abs(size - 1) < 0.1
-        if offset > 0.06 || sizeRight {
-            centeredFrames = 0
-            if abs(dx) >= abs(dy) {
-                message = dx > 0 ? "Move your phone right" : "Move your phone left"
-            } else {
-                message = dy > 0 ? "Move your phone down" : "Move your phone up"
-            }
-            return nil
-        }
-
-        // Centered, but the frame is bigger or smaller than the view.
-        if zoomLimited {
-            message = size < 1 ? "Step closer" : "Step back"
-            return nil
-        }
-        centeredFrames += 1
-        message = size < 1 ? "Hold still to zoom in" : "Hold still to zoom out"
-        guard centeredFrames >= 8 else { return nil }
-        centeredFrames = 0
-        zoomPause = 45
-        requestedZoom = true
-        message = size < 1 ? "Zooming in" : "Zooming out"
-        return 1 / size
+        let step = guidance.update(frame: frame, home: home)
+        message = step.message
+        if step.zoom != nil { zoomPause = 45 }
+        return step.zoom
     }
 
     private func reset(message: String) {
         sequence = VNSequenceRequestHandler()
         tracker = nil
         plan = nil
-        alignedFrames = 0
-        isAligned = false
-        centeredFrames = 0
+        guidance = Guidance()
         zoomPause = 0
-        requestedZoom = false
-        zoomLimited = false
         self.message = message
     }
 
@@ -303,7 +254,7 @@ final class CompositionCoach {
         }
         let target = CGPoint(x: home.minX + plan.placement.x * home.width, y: home.minY + plan.placement.y * home.height)
         return Reading(frame: plan.frame, subject: plan.subject, focus: plan.focusPoint, target: target,
-                       instruction: message, light: light, aligned: isAligned, zoomRequest: zoomRequest)
+                       instruction: message, light: light, aligned: guidance.isAligned, zoomRequest: zoomRequest)
     }
 
     private func validBox(_ box: CGRect) -> CGRect? {
@@ -355,5 +306,61 @@ final class CompositionCoach {
 
     private func sampleStride(limit: Int) -> StrideTo<Int> {
         Swift.stride(from: 0, to: limit, by: max(1, limit / 32))
+    }
+}
+
+/// Turns where the suggested frame sits into one instruction: pan first, then zoom, then lock in.
+/// It holds no Vision state, so tests can drive it with plain rectangles.
+struct Guidance {
+    struct Step: Equatable {
+        var message: String
+        /// Set when it is time to zoom by this factor.
+        var zoom: CGFloat?
+    }
+
+    private(set) var isAligned = false
+    private var alignedFrames = 0
+    private var centeredFrames = 0
+    /// The last step asked for a zoom that has not been reported back yet.
+    var requestedZoom = false
+    /// The camera could not zoom any further, so the photographer has to move instead.
+    var zoomLimited = false
+
+    /// Starts the hold-still count again, after the view changed under the frame.
+    mutating func restartZoomCount() { centeredFrames = 0 }
+
+    mutating func update(frame: CGRect, home: CGRect) -> Step {
+        let size = frame.width / home.width
+        let dx = frame.midX - home.midX
+        let dy = frame.midY - home.midY
+        let offset = max(abs(dx), abs(dy))
+
+        // Separate enter and exit thresholds keep the aligned state from flickering.
+        if isAligned {
+            if offset > 0.07 || abs(size - 1) > 0.16 { isAligned = false }
+        } else {
+            alignedFrames = (offset < 0.04 && abs(size - 1) < 0.1) ? alignedFrames + 1 : 0
+            if alignedFrames >= 5 { isAligned = true }
+        }
+        if isAligned { return Step(message: "Locked in. Take it") }
+
+        let sizeRight = abs(size - 1) < 0.1
+        if offset > 0.06 || sizeRight {
+            centeredFrames = 0
+            if abs(dx) >= abs(dy) {
+                return Step(message: dx > 0 ? "Move your phone right" : "Move your phone left")
+            }
+            return Step(message: dy > 0 ? "Move your phone down" : "Move your phone up")
+        }
+
+        // Centered, but the frame is bigger or smaller than the view.
+        if zoomLimited { return Step(message: size < 1 ? "Step closer" : "Step back") }
+        centeredFrames += 1
+        guard centeredFrames >= 8 else {
+            return Step(message: size < 1 ? "Hold still to zoom in" : "Hold still to zoom out")
+        }
+        centeredFrames = 0
+        requestedZoom = true
+        return Step(message: size < 1 ? "Zooming in" : "Zooming out", zoom: 1 / size)
     }
 }
