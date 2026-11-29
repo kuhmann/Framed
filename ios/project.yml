@@ -17,7 +17,10 @@ targets:
     platform: iOS
     sources:
       - path: Halfstop
-    scheme: {}
+    scheme:
+      testTargets:
+        - HalfstopTests
+        - HalfstopUITests
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: local.halfstop.app
@@ -33,3 +36,25 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_UIUserInterfaceStyle: Dark
         CODE_SIGN_STYLE: Automatic
+  HalfstopTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: HalfstopTests
+    dependencies:
+      - target: Halfstop
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: local.halfstop.tests
+  HalfstopUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: HalfstopUITests
+    dependencies:
+      - target: Halfstop
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: local.halfstop.uitests

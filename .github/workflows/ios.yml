@@ -82,9 +82,92 @@ jobs:
           path: ios/build.log
           if-no-files-found: ignore
 
+  # Logic, photo and lab tests gate publishing. Screen tests only report.
+  test:
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Select Xcode
+        run: |
+          if [ -d /Applications/Xcode_16.4.app ]; then
+            sudo xcode-select -s /Applications/Xcode_16.4.app
+          fi
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Pick a simulator
+        run: |
+          xcodebuild -showdestinations -project Halfstop.xcodeproj -scheme Halfstop > destinations.txt 2>&1 || true
+          grep "iOS Simulator" destinations.txt || true
+          SIM=$(python3 ../.github/scripts/pick_simulator.py destinations.txt)
+          echo "Using simulator $SIM"
+          echo "SIM=$SIM" >> "$GITHUB_ENV"
+
+      - name: Build for testing
+        run: |
+          set +e
+          xcodebuild build-for-testing \
+            -project Halfstop.xcodeproj -scheme Halfstop -configuration Debug \
+            -destination "id=$SIM" -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO > build-tests.log 2>&1
+          status=$?
+          grep -E "error:" build-tests.log
+          exit $status
+
+      - name: Logic, photo and lab tests
+        run: |
+          mkdir -p test-artifacts results
+          set +e
+          TEST_RUNNER_ARTIFACTS_DIR="$PWD/test-artifacts" xcodebuild test-without-building \
+            -project Halfstop.xcodeproj -scheme Halfstop -destination "id=$SIM" -derivedDataPath build \
+            -only-testing:HalfstopTests -resultBundlePath results/unit.xcresult > unit.log 2>&1
+          status=$?
+          grep -E "error:|Test Case .* (passed|failed)|Executed" unit.log
+          exit $status
+
+      - name: Screen tests
+        continue-on-error: true
+        run: |
+          mkdir -p test-artifacts results
+          set +e
+          TEST_RUNNER_ARTIFACTS_DIR="$PWD/test-artifacts" xcodebuild test-without-building \
+            -project Halfstop.xcodeproj -scheme Halfstop -destination "id=$SIM" -derivedDataPath build \
+            -only-testing:HalfstopUITests -resultBundlePath results/ui.xcresult > ui.log 2>&1
+          status=$?
+          grep -E "error:|Test Case .* (passed|failed)|Executed" ui.log
+          exit $status
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-artifacts
+          path: |
+            ios/test-artifacts
+            ios/*.log
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: test-results
+          path: ios/results
+          if-no-files-found: ignore
+
   # Publishes the IPA as a release and the store source on GitHub Pages.
   publish:
-    needs: build
+    needs: [build, test]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10

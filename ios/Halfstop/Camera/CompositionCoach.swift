@@ -229,6 +229,9 @@ final class CompositionCoach {
         sequence = VNSequenceRequestHandler()
         let request = VNTrackObjectRequest(detectedObjectObservation: VNDetectedObjectObservation(boundingBox: SceneMap.flipped(box)))
         request.trackingLevel = .accurate
+        #if targetEnvironment(simulator)
+        request.usesCPUOnly = true
+        #endif
         tracker = request
     }
 
