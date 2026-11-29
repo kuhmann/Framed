@@ -68,3 +68,39 @@ source = {
 with open(out, "w", encoding="utf-8") as f:
     json.dump(source, f, indent=2)
     f.write("\n")
+
+# A landing page, so opening the site in a browser shows the source URL instead of a 404.
+page = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Halfstop</title>
+<style>
+  :root {{ color-scheme: light dark; --bg: #f4f2ee; --fg: #1c1b19; --muted: #6b6760; --card: #fff; --accent: #f5cf3a; }}
+  @media (prefers-color-scheme: dark) {{ :root {{ --bg: #121212; --fg: #f1efe9; --muted: #9a958c; --card: #1e1e1e; }} }}
+  body {{ margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 -apple-system, system-ui, sans-serif; }}
+  main {{ max-width: 34rem; margin: 0 auto; padding: 3rem 1rem; }}
+  img {{ width: 72px; height: 72px; border-radius: 16px; }}
+  h1 {{ margin: 1rem 0 0; font-size: 1.75rem; }}
+  p {{ color: var(--muted); }}
+  code {{ display: block; background: var(--card); padding: .75rem; border-radius: 10px; word-break: break-all; font-size: .9rem; }}
+  button, a.button {{ display: inline-block; margin-top: .75rem; padding: .6rem 1rem; border: 0; border-radius: 999px;
+    background: var(--accent); color: #1c1b19; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }}
+</style>
+</head>
+<body>
+<main>
+  <img src="icon.png" alt="">
+  <h1>Halfstop {version}</h1>
+  <p>Add this source in FlareStore, or any store that reads AltStore sources.</p>
+  <code id="src">{site}/source.json</code>
+  <button onclick="navigator.clipboard.writeText(document.getElementById('src').textContent).then(() => this.textContent = 'Copied')">Copy source URL</button>
+  <p>Or install this build directly:</p>
+  <a class="button" href="{download_url}">Download IPA</a>
+</main>
+</body>
+</html>
+"""
+with open(os.path.join(os.path.dirname(out), "index.html"), "w", encoding="utf-8") as f:
+    f.write(page)
