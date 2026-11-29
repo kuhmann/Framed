@@ -37,7 +37,17 @@ The Xcode project is generated from `ios/project.yml` with XcodeGen on a GitHub 
 
 1. Push this folder to a GitHub repository.
 2. Open **Actions → Build iOS app → Run workflow**. A push to `main` that changes `ios/` also starts it.
-3. When the run finishes, download `Halfstop.ipa` from the **Latest build** release. It's also attached to the run as the `Halfstop-ipa` artifact (unzip it first).
+3. When the run finishes, it publishes the build as a release (`v1.0.<run number>`) and updates the store source. The IPA is also attached to the run as the `Halfstop-ipa` artifact.
+
+## Install from a sideloading store
+
+Add this source URL in FlareStore (or any store that reads AltStore sources):
+
+```
+https://kuhmann.github.io/Framed/source.json
+```
+
+Every build on `main` gets a new version number, so the store offers it as an update. The newest IPA is always at https://github.com/kuhmann/Framed/releases/latest/download/Halfstop.ipa.
 
 If the build fails, the `build-log` artifact has the full compiler output.
 
@@ -59,7 +69,8 @@ ios/project.yml               XcodeGen spec (bundle id, iOS 17, permissions)
 ios/Halfstop/App              App entry, root view, theme
 ios/Halfstop/Camera           Capture session, composition coach, viewfinder, level
 ios/Halfstop/Lab              Film looks, Core Image developer, lab screen
-.github/workflows/ios.yml     Unsigned device build packaged as an IPA
+.github/workflows/ios.yml     Unsigned device build, release, and store source
+.github/scripts/make_source.py  Writes the store source JSON
 ```
 
 The sample photo is "Peranakan-style shophouses on Koon Seng Road, Singapore, 2019" by KAM. It comes from Wikimedia Commons, and its license terms are on its Commons file page.

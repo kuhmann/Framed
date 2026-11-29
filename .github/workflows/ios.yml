@@ -8,19 +8,24 @@ on:
     paths:
       - "ios/**"
       - ".github/workflows/ios.yml"
+      - ".github/scripts/**"
 
-permissions:
-  contents: write
+env:
+  # Every run gets its own version so sideloading stores see it as an update.
+  VERSION: 1.0.${{ github.run_number }}
+  BUILD: ${{ github.run_number }}
 
 jobs:
   build:
     runs-on: macos-15
     timeout-minutes: 30
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: ios
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # Prefers Xcode 16.4 when the runner has it, otherwise keeps the runner's default.
       - name: Select Xcode
@@ -36,7 +41,7 @@ jobs:
       - name: Generate project
         run: xcodegen generate
 
-      # Built unsigned. Sideloadly (or AltStore) signs it with your Apple ID on install.
+      # Built unsigned. The store or Sideloadly signs it on install.
       - name: Build
         run: |
           xcodebuild build \
@@ -46,6 +51,8 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
+            MARKETING_VERSION="$VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" 2>&1 | tee build.log
@@ -62,26 +69,69 @@ jobs:
           cp -R build/Build/Products/Release-iphoneos/Halfstop.app Payload/
           zip -qry Halfstop.ipa Payload
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: Halfstop-ipa
           path: ios/Halfstop.ipa
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: build-log
           path: ios/build.log
           if-no-files-found: ignore
 
-      # Keeps a rolling "latest" release so the newest IPA is one click away.
-      - name: Publish latest release
-        if: github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+  # Publishes the IPA as a release and the store source on GitHub Pages.
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: publish
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}source.json
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: Halfstop-ipa
+
+      - name: Create release
         run: |
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest Halfstop.ipa --prerelease --target "$GITHUB_SHA" \
-            --title "Latest build" --notes "Built from ${GITHUB_SHA::7}."
+          gh release create "v$VERSION" Halfstop.ipa --target "$GITHUB_SHA" --latest \
+            --title "Halfstop $VERSION" --notes "Built from ${GITHUB_SHA::7}."
+
+      # Keeps the ten newest builds.
+      - name: Prune old releases
+        run: |
+          gh release list --limit 100 --json tagName --jq '.[].tagName' \
+            | grep '^v1\.0\.' | tail -n +11 \
+            | xargs -r -n1 gh release delete --yes --cleanup-tag
+
+      - name: Build store source
+        run: |
+          owner="${GITHUB_REPOSITORY%%/*}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          site="https://${owner,,}.github.io/$repo"
+          mkdir -p site
+          cp ios/Halfstop/Assets.xcassets/AppIcon.appiconset/AppIcon.png site/icon.png
+          python3 .github/scripts/make_source.py site/source.json "$VERSION" "$BUILD" Halfstop.ipa \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/v$VERSION/Halfstop.ipa" "$site"
+          cat site/source.json
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
